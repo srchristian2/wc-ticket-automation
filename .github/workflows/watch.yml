@@ -1,0 +1,55 @@
+name: wc-ticket-watch
+
+# Runs on a schedule in the cloud. Adjust the cron as you like.
+# NOTE: GitHub's scheduler is best-effort and often runs LATE under load —
+# do not rely on it for true minute-level precision. Every 15 min is realistic.
+on:
+  schedule:
+    - cron: "*/15 * * * *"   # every 15 minutes (UTC)
+  workflow_dispatch: {}       # lets you trigger a run manually from the UI
+
+# Prevent overlapping runs if one is slow.
+concurrency:
+  group: ticket-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: pip install -r requirements.txt
+
+      # Persist the SQLite de-dup file across runs. Without this, every run
+      # starts fresh and you'd be re-alerted on the same listings forever.
+      # We key the cache by run number so each run restores the latest saved DB
+      # and writes a new one (cache keys are immutable, hence the rolling key).
+      - name: Restore seen-db
+        uses: actions/cache/restore@v4
+        with:
+          path: seen.sqlite3
+          key: seen-db-${{ github.run_id }}
+          restore-keys: |
+            seen-db-
+
+      - name: Run watcher
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          ALERT_TO:  ${{ secrets.ALERT_TO }}
+        run: python main.py
+
+      - name: Save seen-db
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: seen.sqlite3
+          key: seen-db-${{ github.run_id }}
